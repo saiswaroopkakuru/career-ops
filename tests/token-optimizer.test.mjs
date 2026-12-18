@@ -5,10 +5,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
 import {
+  assertSafeProxyUrl,
   buildAgentProxyEnv,
   buildCavemanOutputRule,
   cavemanCompressMarkdown,
+  inspectHeadroomHealth,
   isCavemanEnabled,
   pruneHeadlessOfertaSections,
   resolveCavemanMode,
@@ -56,13 +59,24 @@ test('cavemanCompressMarkdown shrinks prose while preserving code, quotes, headi
   assert.ok(res.savedTokens > 15);
   assert.ok(res.text.includes('## Scoring System'));
   assert.ok(res.text.includes('"Proceed with Caution"'));
-  assert.ok(res.text.includes('https://openrouter.ai/api/v1/models'));
+  assert.equal(res.text.match(/https?:\/\/\S+/)?.[0], 'https://openrouter.ai/api/v1/models');
   assert.ok(res.text.includes('`node reserve-report-num.mjs --release 001`'));
   assert.ok(res.text.includes('# Comment inside fenced block must survive byte-for-byte'));
   assert.ok(res.text.includes('node verify-cv-facts.mjs   --strict "the exact spacing"'));
   assert.ok(res.text.includes('NEVER'));
   assert.ok(res.text.includes('not/no/only'));
   assert.ok(!res.text.includes('══════════'));
+
+  const indentedSample = [
+    '- Step 1:',
+    '  ```bash',
+    '  echo "You should always utilize the tool in order to test"',
+    '  ```',
+    '- Outside prose should still utilize shorter wording.',
+  ].join('\n');
+  const indentedRes = cavemanCompressMarkdown(indentedSample, { mode: 'caveman' });
+  assert.ok(indentedRes.text.includes('echo "You should always utilize the tool in order to test"'));
+  assert.ok(indentedRes.text.includes('- Outside prose should still use shorter wording.'));
 });
 
 test('pruneHeadlessOfertaSections strips tool-only sections while keeping all A-H report rules', () => {
@@ -125,6 +139,19 @@ test('buildBudgetedPrompt with cavemanMode compacts system instructions without 
   assert.ok(optimized.contextBody.includes(jd), 'JD text must remain byte-exact');
   assert.match(buildCavemanOutputRule('caveman'), /Caveman Output Rule/);
   assert.equal(buildCavemanOutputRule('off'), '');
+
+  const indiaShared = `${shared}\n\n## Indian market rules (IMPORTANT)\n\nNotice periods of 60-90 days are standard; do not penalize.\n`;
+  const indiaPrompt = buildBudgetedPrompt({
+    sharedContent: indiaShared,
+    ofertaContent: oferta,
+    cvContent: cv,
+    jdText: jd,
+    cavemanMode: 'caveman',
+    pruneGenerationSections: true,
+    headlessToolless: true,
+  });
+  assert.ok(indiaPrompt.contextBody.includes('## Indian market rules (IMPORTANT)'));
+  assert.ok(indiaPrompt.contextBody.includes('Notice periods of 60-90 days'));
 });
 
 test('resolveLlmProxy routes through Caveman Gateway and Headroom Proxy while honoring explicit --url and OpenRouter guard', async () => {
@@ -214,4 +241,43 @@ test('resolveLlmProxy routes through Caveman Gateway and Headroom Proxy while ho
   assert.throws(() => validateCaveSlug('Bad Slug!'), /Invalid CAVE_APP_SLUG/);
   assert.equal(isLlmRequestUrl('http://127.0.0.1:8787/v1/chat/completions'), true);
   assert.equal(isLlmRequestUrl('https://gateway.caveman.so/w/career-ops/openai/v1/chat/completions'), true);
+
+  assert.throws(() => assertSafeProxyUrl('http://proxy.lan:8787'), /non-HTTPS remote/);
+  assert.equal(assertSafeProxyUrl('https://proxy.lan:8787/'), 'https://proxy.lan:8787');
+  await assert.rejects(
+    () =>
+      resolveLlmProxy({
+        protocol: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        env: { HEADROOM_OPENROUTER_URL: 'http://proxy.lan:8787' },
+      }),
+    /non-HTTPS remote/
+  );
+});
+
+test('inspectHeadroomHealth rejects 404/foreign services and accepts Headroom /health JSON', async () => {
+  let mode = 'foreign404';
+  const srv = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (mode === 'foreign404') {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: { type: 'cave_gateway_error', code: 'cave_route_not_found' } }));
+      return;
+    }
+    res.statusCode = 200;
+    res.end(JSON.stringify({ status: 'healthy', service: 'headroom', mode: 'cache' }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const addr = srv.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    const foreign = await inspectHeadroomHealth(baseUrl, 500);
+    assert.equal(foreign.ok, false);
+
+    mode = 'headroom200';
+    const healthy = await inspectHeadroomHealth(baseUrl, 500);
+    assert.equal(healthy.ok, true);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
 });

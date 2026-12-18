@@ -146,18 +146,8 @@ const reportText = readFileSync(reportPath, 'utf-8').trim();
 // The report filename identifies the application being tailored.
 const reportFilename = basename(reportPath);
 
-const proxyRoute = await resolveLlmProxy({
-  protocol: baseUrl.includes('openrouter.ai') ? 'openrouter' : 'openai',
-  baseUrl,
-  apiKey,
-  explicitUrl,
-  workflow: 'tailor',
-  dataRoot: DATA_ROOT,
-});
-baseUrl = proxyRoute.baseUrl;
-
 // ---------------------------------------------------------------------------
-// Endpoint + security guard.
+// Endpoint + security guard, followed by optional Caveman Gateway / Headroom routing.
 // ---------------------------------------------------------------------------
 let endpointHost;
 {
@@ -184,6 +174,34 @@ let endpointHost;
     console.error(`
 ❌  No API key for ${endpointHost}.
    Set one and re-run: OPENAI_API_KEY=your_key node openai-tailor.mjs ...
+`);
+    process.exit(1);
+  }
+}
+
+const proxyRoute = await resolveLlmProxy({
+  protocol: baseUrl.includes('openrouter.ai') ? 'openrouter' : 'openai',
+  baseUrl,
+  apiKey,
+  explicitUrl,
+  workflow: 'tailor',
+  dataRoot: DATA_ROOT,
+});
+baseUrl = proxyRoute.baseUrl;
+
+{
+  let parsed;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    console.error(`❌  Invalid proxy base URL: "${baseUrl}"`);
+    process.exit(1);
+  }
+  const transportHost = parsed.hostname;
+  const isLoopback = transportHost === 'localhost' || transportHost === '127.0.0.1' || transportHost === '::1';
+  if (!isLoopback && parsed.protocol !== 'https:') {
+    console.error(`
+❌  Refusing to use a non-HTTPS remote proxy endpoint: ${baseUrl}
 `);
     process.exit(1);
   }

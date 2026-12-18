@@ -35,6 +35,7 @@ import {
   buildCavemanOutputRule,
   cavemanCompressMarkdown,
   resolveCavemanMode,
+  assertSafeProxyUrl,
   resolveLlmProxy,
 } from './lib/token-optimizer.mjs';
 import { anonymizeContext } from './utils/privacy-filter.mjs';
@@ -438,7 +439,8 @@ async function callOpenRouter(systemPrompt, userMessage) {
   });
   const targetApiUrl = proxyRoute.via === 'direct'
     ? OPENROUTER_API_URL
-    : `${proxyRoute.baseUrl}/chat/completions`;
+    : `${assertSafeProxyUrl(proxyRoute.baseUrl, 'OpenRouter proxy URL').replace(/\/$/, '')}/chat/completions`;
+  assertSafeProxyUrl(targetApiUrl, 'OpenRouter endpoint');
   const requestHeaders = {
     'Authorization': `Bearer ${key}`,
     'Content-Type': 'application/json',
@@ -571,10 +573,14 @@ async function callOpenRouter(systemPrompt, userMessage) {
       lastError = e;
       const msg = e.message.split('\n')[0];
 
+      const routedViaProxy = proxyRoute.via !== 'direct';
       const is403 = msg.includes('HTTP 403');
       const isTimeout = msg.startsWith('Timeout');
       const is429 = msg.includes('HTTP 429') || msg.includes('rate-li') || msg.includes('rate limit') || msg.includes('temporarily rate');
-      if (is403) {
+      if (routedViaProxy && (is403 || is429)) {
+        console.log(`FAILED via proxy (${msg})`);
+        await new Promise(r => setTimeout(r, Math.min(800 * Math.pow(1.5, attempt), 3000)));
+      } else if (is403) {
         blacklistedModels.add(model);
         saveBlacklist(blacklistedModels);
         console.log(`SKIP (blacklisted: ${msg})`);

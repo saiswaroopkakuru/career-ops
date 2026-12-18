@@ -212,20 +212,8 @@ if (postingUrl && !isPostingUrl(postingUrl)) {
   process.exit(1);
 }
 
-// Route through Caveman Gateway or Headroom local proxy when configured/active
-// (unless --url was explicitly passed on the CLI).
-const proxyRoute = await resolveLlmProxy({
-  protocol: baseUrl.includes('openrouter.ai') ? 'openrouter' : 'openai',
-  baseUrl,
-  apiKey,
-  explicitUrl,
-  workflow: 'evaluate',
-  dataRoot: DATA_ROOT,
-});
-baseUrl = proxyRoute.baseUrl;
-
 // ---------------------------------------------------------------------------
-// Endpoint + security guard.
+// Endpoint + security guard, followed by optional Caveman Gateway / Headroom routing.
 // cv.md + the full JD (and the API key) are sent to this endpoint, so:
 //   - Non-loopback endpoints MUST use HTTPS (never leak credentials/data in
 //     cleartext); plain http is allowed only for localhost dev servers.
@@ -241,8 +229,6 @@ let endpointHost;
     process.exit(1);
   }
   endpointHost = parsed.hostname;
-  // Resolve the default after CLI flags, without replacing saved/custom models.
-  // Limit this to the direct API; subscription and gateway routes are separate.
   if (!modelName) {
     const isMiniMax = ['https://api.minimax.io', 'https://api.minimax.cn'].includes(parsed.origin)
       && parsed.pathname === '/v1';
@@ -267,6 +253,34 @@ let endpointHost;
    Set one and re-run:
      OPENAI_API_KEY=your_key node openai-eval.mjs ...
    or pass --key <key>. (Local servers at localhost may not need one.)
+`);
+    process.exit(1);
+  }
+}
+
+const proxyRoute = await resolveLlmProxy({
+  protocol: baseUrl.includes('openrouter.ai') ? 'openrouter' : 'openai',
+  baseUrl,
+  apiKey,
+  explicitUrl,
+  workflow: 'evaluate',
+  dataRoot: DATA_ROOT,
+});
+baseUrl = proxyRoute.baseUrl;
+
+{
+  let parsed;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    console.error(`❌  Invalid proxy base URL: "${baseUrl}"`);
+    process.exit(1);
+  }
+  const transportHost = parsed.hostname;
+  const isLoopback = transportHost === 'localhost' || transportHost === '127.0.0.1' || transportHost === '::1';
+  if (!isLoopback && parsed.protocol !== 'https:') {
+    console.error(`
+❌  Refusing to use a non-HTTPS remote proxy endpoint: ${baseUrl}
 `);
     process.exit(1);
   }

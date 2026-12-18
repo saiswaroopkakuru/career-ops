@@ -55,7 +55,8 @@ Every direct evaluator (`openai-eval.mjs`, `openai-tailor.mjs`, `openrouter-runn
 Control via `.env` or environment variables:
 
 ```ini
-CAREER_OPS_CAVEMAN=caveman    # caveman (default) | ultracave | off
+# caveman (default) | ultracave | off
+CAREER_OPS_CAVEMAN=caveman
 ```
 
 Pass `--no-compress` to any evaluator to bypass prompt compaction for debugging.
