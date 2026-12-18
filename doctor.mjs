@@ -22,6 +22,7 @@ import { nodeFloor } from './lib/node-floor.mjs';
 import { classifyChromiumLaunchError } from './lib/chromium-launch-error.mjs';
 import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.mjs';
+import { detectInstalledTool, resolveCavemanMode } from './lib/token-optimizer.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -1475,6 +1476,22 @@ function pluginState(manifest, cfg) {
   return { ...s, missingEnv, enabled: s.configured && missingEnv.length === 0 };
 }
 
+function checkTokenOptimizers() {
+  const cavemanMode = resolveCavemanMode();
+  const headroomInstalled = detectInstalledTool('headroom').installed;
+  const cavemanCliInstalled = detectInstalledTool('caveman').installed;
+  const reachInstalled = detectInstalledTool('agent-reach').installed;
+  const parts = [
+    `Caveman=${cavemanMode}${cavemanCliInstalled ? ' (+cli)' : ''}`,
+    `Headroom=${headroomInstalled ? 'installed' : 'optional'}`,
+    `AgentReach=${reachInstalled ? 'installed' : 'optional'}`,
+  ];
+  return {
+    pass: true,
+    label: `Token optimizers & Reach: ${parts.join(', ')}`,
+  };
+}
+
 function activePlugins(root) {
   return discoverPlugins(pluginRoots(root), resolveSuccessorIds(root));
 }
@@ -1657,6 +1674,7 @@ async function main() {
       ? [checkAutoDir('data'), checkPipelineFile(), checkAutoDir('output'), checkAutoDir('reports')]
       : []),
     checkPlugins(projectRoot),
+    checkTokenOptimizers(),
     { pass: true, label: LINKEDIN_DOCTOR_LABEL },
     // checkPrereq already explains the .env case when the profile is missing.
     prereqPresent(projectRoot, { path: 'config/profile.yml' }) ? checkEnvFileProfile(projectRoot) : null,

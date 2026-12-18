@@ -28,6 +28,11 @@ import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders } from './lib/endpoint-headers.mjs';
+import {
+  cavemanCompressMarkdown,
+  resolveCavemanMode,
+  resolveLlmProxy,
+} from './lib/token-optimizer.mjs';
 
 // Ambient guard over global fetch (idempotent); the explicit gate below is the
 // primary layer.
@@ -100,7 +105,9 @@ let jdPath     = '';
 let reportPath = '';
 let modelName  = process.env.OPENAI_MODEL || 'gpt-4o'; // Tailoring needs a smarter model default than eval
 let baseUrl    = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+let explicitUrl = false;
 let apiKey     = process.env.OPENAI_API_KEY || '';
+let noCompress = false;
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--jd' && args[i + 1]) {
@@ -111,8 +118,11 @@ for (let i = 0; i < args.length; i++) {
     modelName = args[++i];
   } else if (args[i] === '--url' && args[i + 1]) {
     baseUrl = args[++i].replace(/\/$/, '');
+    explicitUrl = true;
   } else if (args[i] === '--key' && args[i + 1]) {
     apiKey = args[++i];
+  } else if (args[i] === '--no-compress') {
+    noCompress = true;
   }
 }
 
@@ -135,6 +145,16 @@ const reportText = readFileSync(reportPath, 'utf-8').trim();
 
 // The report filename identifies the application being tailored.
 const reportFilename = basename(reportPath);
+
+const proxyRoute = await resolveLlmProxy({
+  protocol: baseUrl.includes('openrouter.ai') ? 'openrouter' : 'openai',
+  baseUrl,
+  apiKey,
+  explicitUrl,
+  workflow: 'tailor',
+  dataRoot: DATA_ROOT,
+});
+baseUrl = proxyRoute.baseUrl;
 
 // ---------------------------------------------------------------------------
 // Endpoint + security guard.
@@ -191,12 +211,16 @@ function readFile(path, label, required = false) {
 // ---------------------------------------------------------------------------
 console.log('\\n📂  Loading context files...');
 
-const sharedContext  = readFile(PATHS.shared, 'modes/_shared.md', false);
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
+const rawSharedContext  = readFile(PATHS.shared, 'modes/_shared.md', false);
 // Writing guardrails (Voice DNA / Writing Style / Professional Writing) live in
 // _writing.md since #1710 — a CV-tailoring script needs them, unlike the eval
 // engines that read the eval-core _shared.md alone.
-const writingContext = readFile(PATHS.writing, 'modes/_writing.md', false);
-const pdfModeLogic   = readFile(PATHS.pdfMode, 'modes/pdf.md', false);
+const rawWritingContext = readFile(PATHS.writing, 'modes/_writing.md', false);
+const rawPdfModeLogic   = readFile(PATHS.pdfMode, 'modes/pdf.md', false);
+const sharedContext  = cavemanMode !== 'off' ? cavemanCompressMarkdown(rawSharedContext, { mode: cavemanMode }).text : rawSharedContext;
+const writingContext = cavemanMode !== 'off' ? cavemanCompressMarkdown(rawWritingContext, { mode: cavemanMode }).text : rawWritingContext;
+const pdfModeLogic   = cavemanMode !== 'off' ? cavemanCompressMarkdown(rawPdfModeLogic, { mode: cavemanMode }).text : rawPdfModeLogic;
 // Opt-in privacy filter (privacy.redact_contact_info in config/profile.yml):
 // keep name/contact details out of the prompt sent to the model.
 const profileYmlRaw  = readFile(PATHS.profile, 'config/profile.yml', true);
@@ -306,10 +330,13 @@ if (!(maxTokens > 0)) {
   process.exit(1);
 }
 
+if (proxyRoute.via !== 'direct') {
+  console.log(`⚡  Token proxy: routing via ${proxyRoute.via} (${baseUrl})`);
+}
 console.log(`\n🔒  Privacy: your cv.md + JD will be sent to ${endpointHost}.`);
 console.log(`🤖  Calling ${modelName} via ${endpointHost} (output cap ${maxTokens} tokens)... this may take a minute.\n`);
 
-const headers = { 'Content-Type': 'application/json' };
+const headers = { 'Content-Type': 'application/json', ...proxyRoute.headers };
 if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 // OpenCode Go answers HTTP 400 MissingSessionID to a request with no session
 // id, and its docs ask for an own user agent: the same headers openai-eval.mjs

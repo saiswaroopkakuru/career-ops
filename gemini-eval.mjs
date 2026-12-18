@@ -62,6 +62,11 @@ import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import {
+  buildCavemanOutputRule,
+  resolveCavemanMode,
+  resolveLlmProxy,
+} from './lib/token-optimizer.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 // ---------------------------------------------------------------------------
@@ -425,6 +430,7 @@ const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profil
 // ---------------------------------------------------------------------------
 // Build the system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = (contextOnly || noCompress) ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: sharedContext,
   ofertaContent: ofertaPrompt,
@@ -438,6 +444,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   // still counted toward the budget once (#3950, as in openai-eval.mjs).
   jdInContext: false,
   noCompress,
+  cavemanMode,
+  pruneGenerationSections: cavemanMode !== 'off',
+  headlessToolless: cavemanMode !== 'off',
   maxTokens: 1_048_576, // gemini-2.5-flash context window
 });
 
@@ -496,6 +505,7 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
+${buildCavemanOutputRule(cavemanMode)}
 `;
 
 // Deterministic seam for context-resolution tests. This reports the computed
@@ -505,9 +515,25 @@ if (!contextOnly) {
 // ---------------------------------------------------------------------------
 // Call Gemini API
 // ---------------------------------------------------------------------------
+const proxyRoute = await resolveLlmProxy({
+  protocol: 'gemini',
+  baseUrl: process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com',
+  apiKey,
+  explicitUrl: Boolean(process.env.GEMINI_BASE_URL),
+  workflow: 'evaluate',
+  dataRoot: DATA_ROOT,
+});
+if (proxyRoute.via !== 'direct') {
+  console.log(`⚡  Token proxy: routing Gemini via ${proxyRoute.via} (${proxyRoute.baseUrl})`);
+}
 console.log(`🤖  Calling Gemini (${modelName})... this may take 30-60 seconds.\n`);
 
 const genAI = new GoogleGenerativeAI(apiKey);
+const geminiRequestOpts = proxyRoute.via !== 'direct'
+  ? { baseUrl: proxyRoute.baseUrl, customHeaders: proxyRoute.headers }
+  : process.env.GEMINI_BASE_URL
+    ? { baseUrl: process.env.GEMINI_BASE_URL.replace(/\/$/, '') }
+    : undefined;
 // Prompt caching (#1709) — engine 3 of the four, adapted to Gemini's shape.
 // Gemini has no `cache_control` field; its lever is the ~12K-token static prefix
 // (shared + oferta + cv) being a stable `systemInstruction` rather than the first
@@ -522,7 +548,7 @@ const model = genAI.getGenerativeModel({
     temperature: 0.4,      // deterministic enough for structured evaluation
     maxOutputTokens: 8192, // full 7-block evaluation
   },
-});
+}, geminiRequestOpts);
 
 let evaluationText;
 try {

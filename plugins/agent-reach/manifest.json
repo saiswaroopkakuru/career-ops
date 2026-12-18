@@ -1,0 +1,27 @@
+{
+  "id": "agent-reach",
+  "name": "Agent Reach",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Zero-LLM job discovery and clean JD extraction across LinkedIn, Boss Zhipin, Web, Reddit, V2EX, and GitHub via Agent Reach.",
+  "hooks": ["provider", "search", "ingest"],
+  "jobPostings": true,
+  "requiredEnv": [],
+  "optionalEnv": ["AGENT_REACH_CHANNEL", "AGENT_REACH_LOCATION"],
+  "allowedHosts": [
+    "linkedin.com",
+    "www.linkedin.com",
+    "zhipin.com",
+    "www.zhipin.com",
+    "github.com",
+    "api.github.com",
+    "reddit.com",
+    "www.reddit.com",
+    "v2ex.com",
+    "www.v2ex.com"
+  ],
+  "entry": "index.mjs",
+  "skill": "skill.md",
+  "humanInTheLoop": true,
+  "homepage": "https://github.com/Panniantong/Agent-Reach"
+}

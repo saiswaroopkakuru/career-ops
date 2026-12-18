@@ -35,6 +35,7 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { buildCavemanOutputRule, resolveCavemanMode } from './lib/token-optimizer.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
@@ -147,6 +148,7 @@ if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_
   process.exit(1);
 }
 let saveReport = true;
+let noCompress = false;
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--file' && args[i + 1]) {
@@ -170,6 +172,8 @@ for (let i = 0; i < args.length; i++) {
     postingUrl = args[++i];
   } else if (args[i] === '--no-save') {
     saveReport = false;
+  } else if (args[i] === '--no-compress') {
+    noCompress = true;
   } else if (!args[i].startsWith('--')) {
     jdText += (jdText ? '\n' : '') + args[i];
   }
@@ -292,6 +296,7 @@ const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profil
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: sharedContext,
   ofertaContent: ofertaLogic,
@@ -301,6 +306,10 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   customContent,
   jdText,
   jdInContext: false, // The user message carries the JD; still budget it once.
+  noCompress,
+  cavemanMode,
+  pruneGenerationSections: !noCompress && cavemanMode !== 'off',
+  headlessToolless: !noCompress && cavemanMode !== 'off',
   maxTokens: numCtx, // matches options.num_ctx below
 });
 
@@ -341,6 +350,7 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
+${buildCavemanOutputRule(cavemanMode)}
 `;
 
 // ---------------------------------------------------------------------------

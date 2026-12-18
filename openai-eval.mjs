@@ -41,6 +41,11 @@ import {
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import {
+  buildCavemanOutputRule,
+  resolveCavemanMode,
+  resolveLlmProxy,
+} from './lib/token-optimizer.mjs';
 import { endpointHeaders } from './lib/endpoint-headers.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
@@ -154,6 +159,7 @@ let jdText     = '';
 let postingUrl = '';
 let modelName  = process.env.OPENAI_MODEL || '';
 let baseUrl    = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+let explicitUrl = false;
 let apiKey     = process.env.OPENAI_API_KEY || '';
 let saveReport = true;
 let noCompress = false;
@@ -176,6 +182,7 @@ for (let i = 0; i < args.length; i++) {
     modelName = args[++i];
   } else if (args[i] === '--url' && args[i + 1]) {
     baseUrl = args[++i].replace(/\/$/, '');
+    explicitUrl = true;
   } else if (args[i] === '--key' && args[i + 1]) {
     apiKey = args[++i];
   } else if (args[i] === '--posting-url' && args[i + 1]) {
@@ -204,6 +211,18 @@ if (postingUrl && !isPostingUrl(postingUrl)) {
   console.error(`❌  --posting-url must be a complete http(s) URL: "${postingUrl}"`);
   process.exit(1);
 }
+
+// Route through Caveman Gateway or Headroom local proxy when configured/active
+// (unless --url was explicitly passed on the CLI).
+const proxyRoute = await resolveLlmProxy({
+  protocol: baseUrl.includes('openrouter.ai') ? 'openrouter' : 'openai',
+  baseUrl,
+  apiKey,
+  explicitUrl,
+  workflow: 'evaluate',
+  dataRoot: DATA_ROOT,
+});
+baseUrl = proxyRoute.baseUrl;
 
 // ---------------------------------------------------------------------------
 // Endpoint + security guard.
@@ -291,6 +310,7 @@ const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profil
 // ---------------------------------------------------------------------------
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
+const cavemanMode = noCompress ? 'off' : resolveCavemanMode();
 const { contextBody, budgetReport } = buildBudgetedPrompt({
   sharedContent: sharedContext,
   ofertaContent: ofertaLogic,
@@ -301,6 +321,9 @@ const { contextBody, budgetReport } = buildBudgetedPrompt({
   jdText,
   jdInContext: false, // The user message carries the JD; still budget it once.
   noCompress,
+  cavemanMode,
+  pruneGenerationSections: !noCompress && cavemanMode !== 'off',
+  headlessToolless: !noCompress && cavemanMode !== 'off',
   modelName,
 });
 
@@ -342,6 +365,7 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
+${buildCavemanOutputRule(cavemanMode)}
 `;
 
 // ---------------------------------------------------------------------------
@@ -401,6 +425,9 @@ if (!(maxTokens > 0)) {
   process.exit(1);
 }
 
+if (proxyRoute.via !== 'direct') {
+  console.log(`⚡  Token proxy: routing via ${proxyRoute.via} (${baseUrl})`);
+}
 console.log(`\n🔒  Privacy: your cv.md + JD will be sent to ${endpointHost}.`);
 console.log(`🤖  Calling ${modelName} via ${endpointHost} (output cap ${maxTokens} tokens)... this may take a minute.\n`);
 
@@ -410,7 +437,7 @@ const SESSION_ID = randomUUID();
 let careerOpsVersion;
 try { careerOpsVersion = readFileSync(join(ROOT, 'VERSION'), 'utf-8').trim().split(/\s+/)[0] || undefined; } catch { /* default User-Agent version */ }
 
-const headers = { 'Content-Type': 'application/json' };
+const headers = { 'Content-Type': 'application/json', ...proxyRoute.headers };
 if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 // OpenCode Go asks for a session id and an own user agent (observed: HTTP 400 MissingSessionID without it):
 // https://opencode.ai/v2/docs/console/go/#where-can-i-use-it

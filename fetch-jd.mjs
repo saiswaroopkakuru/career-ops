@@ -35,24 +35,46 @@
 
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
+import { fetchJdFromPage, markCappedAtsText, pageClosureEvidence } from './lib/jd-page-fetch.mjs';
+import { isAgentReachAvailable, isNativeAgentReachJobUrl, readViaAgentReach } from './lib/agent-reach.mjs';
+import { wordCount } from './lib/jd-parse.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
+
+async function fetchJdViaAgentReach(url, forceAll = false) {
+  const envMode = String(process.env.CAREER_OPS_AGENT_REACH ?? '').trim().toLowerCase();
+  const optedIn = forceAll || envMode === '1' || envMode === 'true' || envMode === 'all';
+  if (!optedIn) return null;
+  if (!forceAll && envMode !== 'all' && !isNativeAgentReachJobUrl(url)) return null;
+  if (!isAgentReachAvailable()) return null;
+
+  const res = await readViaAgentReach(url, { timeoutMs: TIMEOUT_MS });
+  if (!res.ok || !res.text) return null;
+
+  const closure = pageClosureEvidence(`<html><body>${res.text}</body></html>`, url);
+  if (closure) {
+    return { closed: true, evidence: closure };
+  }
+  if (wordCount(res.text) < 40) return null;
+  return { title: res.title, text: res.text, url: res.url || url };
+}
 
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
-  node fetch-jd.mjs <url>
+  node fetch-jd.mjs [--agent-reach] <url>
   node fetch-jd.mjs --help
 
 Options:
-  --help, -h  Print this usage block and exit`);
+  --agent-reach  Fall back to local Agent Reach CLI when ATS API and JSON-LD miss
+  --help, -h     Print this usage block and exit`);
     process.exit(0);
   }
 
-  const url = args[0];
+  const forceAgentReach = args.includes('--agent-reach');
+  const url = args.find((a) => !a.startsWith('-'));
 
   if (!url) {
     console.error('usage: node fetch-jd.mjs <url>');
@@ -61,9 +83,11 @@ Options:
 
   // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
-  // HTML carries no JD at all.
+  // HTML carries no JD at all. Tier 3 (opt-in via --agent-reach or CAREER_OPS_AGENT_REACH):
+  // clean read via local Agent Reach CLI.
   const result = (await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
-    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS));
+    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS))
+    ?? (await fetchJdViaAgentReach(url, forceAgentReach));
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.

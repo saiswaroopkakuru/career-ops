@@ -30,6 +30,13 @@ import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
+import { compressSharedContext } from './lib/context-budget.mjs';
+import {
+  buildCavemanOutputRule,
+  cavemanCompressMarkdown,
+  resolveCavemanMode,
+  resolveLlmProxy,
+} from './lib/token-optimizer.mjs';
 import { anonymizeContext } from './utils/privacy-filter.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
@@ -422,6 +429,24 @@ async function callOpenRouter(systemPrompt, userMessage) {
     );
   }
 
+  const proxyRoute = await resolveLlmProxy({
+    protocol: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: key,
+    workflow: 'openrouter',
+    dataRoot: DATA_ROOT,
+  });
+  const targetApiUrl = proxyRoute.via === 'direct'
+    ? OPENROUTER_API_URL
+    : `${proxyRoute.baseUrl}/chat/completions`;
+  const requestHeaders = {
+    'Authorization': `Bearer ${key}`,
+    'Content-Type': 'application/json',
+    'HTTP-Referer': 'https://github.com/career-ops-hq/career-ops',
+    'X-Title': 'career-ops',
+    ...proxyRoute.headers,
+  };
+
   const pinnedModel = process.env.CAREER_OPS_MODEL;
   if (pinnedModel) {
     activeModel = pinnedModel;
@@ -440,15 +465,10 @@ async function callOpenRouter(systemPrompt, userMessage) {
     try {
       // Privacy gate: the complete serialized request is inspected after prompt
       // construction and before the network call. Throws (nothing sent) on a hit.
-      assertLlmRequestAllowed(OPENROUTER_API_URL, body);
-      const resp = await fetch(OPENROUTER_API_URL, {
+      assertLlmRequestAllowed(targetApiUrl, body);
+      const resp = await fetch(targetApiUrl, {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${key}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'https://github.com/career-ops-hq/career-ops',
-          'X-Title': 'career-ops',
-        },
+        headers: requestHeaders,
         body,
         signal: ctrl.signal,
       });
@@ -508,15 +528,10 @@ async function callOpenRouter(systemPrompt, userMessage) {
       let data;
       try {
         // Privacy gate (rotation path). Same rule as the pinned-model path above.
-        assertLlmRequestAllowed(OPENROUTER_API_URL, body);
-        const resp = await fetch(OPENROUTER_API_URL, {
+        assertLlmRequestAllowed(targetApiUrl, body);
+        const resp = await fetch(targetApiUrl, {
           method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${key}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://github.com/career-ops-hq/career-ops',
-            'X-Title': 'career-ops',
-          },
+          headers: requestHeaders,
           body,
           signal: controller.signal,
         });
@@ -688,12 +703,25 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     '═══════════════════════════════════════════════════════',
   ].join('\n');
 
+  const cavemanMode = resolveCavemanMode();
+  let sharedText = stripToolInstructions(ctx.shared);
+  let modeText = stripToolInstructions(modeContent);
+  if (cavemanMode !== 'off') {
+    if (evaluate) {
+      sharedText = compressSharedContext(sharedText, 99999).compressed;
+    }
+    // stripArticles: false preserves literal phrases asserted by prompt-shape tests
+    // while removing prose filler, heavy divider banners, and extra blank lines.
+    sharedText = cavemanCompressMarkdown(sharedText, { mode: cavemanMode, stripArticles: false }).text;
+    modeText = cavemanCompressMarkdown(modeText, { mode: cavemanMode, stripArticles: false }).text;
+  }
+
   return [
     noToolsNote(evaluate),
     executionBoundary,
-    stripToolInstructions(ctx.shared),
+    sharedText,
     ctx.profileMode,
-    stripToolInstructions(modeContent),
+    modeText,
     '---',
     'CANDIDATE PROFILE (YAML):',
     ctx.profile,
@@ -701,6 +729,7 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     'CANDIDATE CV:',
     ctx.cv,
     languageInstruction,
+    buildCavemanOutputRule(cavemanMode),
   ].filter(Boolean).join('\n\n');
 }
 

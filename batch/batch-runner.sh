@@ -108,6 +108,26 @@ export CAREER_OPS_BATCH_STATE="$PROJECT_DIR/batch/batch-state.tsv"
 # Workers run unattended, so nobody can confirm a change to the user's standing
 # rules. modes/_shared.md tells an agent that sees this flag not to write them.
 export CAREER_OPS_HEADLESS=1
+# Propagate Caveman terse mode + active Headroom/Caveman proxy base URLs to batch workers.
+if [[ "${CAREER_OPS_CAVEMAN:-caveman}" != "0" && "${CAREER_OPS_CAVEMAN:-caveman}" != "off" && -z "${CAVEMAN_DEFAULT_MODE:-}" ]]; then
+  export CAVEMAN_DEFAULT_MODE="${CAREER_OPS_CAVEMAN:-caveman}"
+fi
+if [[ -f "$PROJECT_DIR/lib/token-optimizer.mjs" ]]; then
+  while IFS='=' read -r _k _v; do
+    case "$_k" in
+      ANTHROPIC_BASE_URL|OPENAI_BASE_URL)
+        [[ -n "$_v" ]] && export "$_k=$_v"
+        ;;
+    esac
+  done < <(node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const mod = await import(pathToFileURL(process.argv[1]).href);
+    const out = mod.buildAgentProxyEnv(process.env, { dataRoot: process.argv[2], workflow: "batch" });
+    for (const k of ["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"]) {
+      if (out[k] && !process.env[k]) process.stdout.write(`${k}=${out[k]}\n`);
+    }
+  ' "$PROJECT_DIR/lib/token-optimizer.mjs" "$DATA_ROOT" 2>/dev/null || true)
+fi
 LOCK_FILE="$BATCH_DIR/batch-runner.pid"
 PAUSE_FILE="$BATCH_DIR/batch-runner.paused"
 THROTTLE_FILE="$BATCH_DIR/batch-runner.throttled"

@@ -46,6 +46,14 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
+import { compressSharedContext } from './lib/context-budget.mjs';
+import {
+  buildCavemanOutputRule,
+  cavemanCompressMarkdown,
+  pruneHeadlessOfertaSections,
+  resolveCavemanMode,
+  resolveLlmProxy,
+} from './lib/token-optimizer.mjs';
 
 // The Google SDK issues its own global fetch; this ambient install covers it.
 // The explicit gate at evaluateWithRetry() is the primary layer.
@@ -214,7 +222,7 @@ export function pendingOfferIndices(pipelineLines, limit) {
   return limit > 0 ? indices.slice(0, limit) : indices;
 }
 
-function setupEnvironment(modelArg) {
+async function setupEnvironment(modelArg) {
   apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     console.error("❌ GEMINI_API_KEY not found in .env");
@@ -223,11 +231,27 @@ function setupEnvironment(modelArg) {
 
   const resolvedSpendTier = readSpendTier();
   modelName = modelArg || spendTierToModel(resolvedSpendTier);
+  const proxyRoute = await resolveLlmProxy({
+    protocol: 'gemini',
+    baseUrl: process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com',
+    apiKey,
+    explicitUrl: Boolean(process.env.GEMINI_BASE_URL),
+    workflow: 'batch-gemini',
+    dataRoot: DATA_ROOT,
+  });
+  if (proxyRoute.via !== 'direct') {
+    console.log(`⚡ Token proxy: routing Gemini batch via ${proxyRoute.via} (${proxyRoute.baseUrl})`);
+  }
+  const reqOpts = proxyRoute.via !== 'direct'
+    ? { baseUrl: proxyRoute.baseUrl, customHeaders: proxyRoute.headers }
+    : process.env.GEMINI_BASE_URL
+      ? { baseUrl: process.env.GEMINI_BASE_URL.replace(/\/$/, '') }
+      : undefined;
   const genAI = new GoogleGenerativeAI(apiKey);
   model = genAI.getGenerativeModel({
     model: modelName,
     generationConfig: { temperature: 0.4, maxOutputTokens: 8192 },
-  });
+  }, reqOpts);
 }
 
 // --- File Helpers ---
@@ -302,13 +326,21 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
+${buildCavemanOutputRule(cavemanMode)}
 `;
     return systemPromptTemplate;
   }
 
   console.log('📂 Loading context files...');
-  const sharedContext  = readFile(PATHS.shared, '_shared.md');
-  const ofertaLogic    = readFile(PATHS.oferta, 'oferta.md');
+  const cavemanMode    = resolveCavemanMode();
+  let sharedContext    = readFile(PATHS.shared, '_shared.md');
+  let ofertaLogic      = readFile(PATHS.oferta, 'oferta.md');
+  if (cavemanMode !== 'off') {
+    sharedContext = compressSharedContext(sharedContext, 99999).compressed;
+    ofertaLogic = pruneHeadlessOfertaSections(ofertaLogic).text;
+    sharedContext = cavemanCompressMarkdown(sharedContext, { mode: cavemanMode }).text;
+    ofertaLogic = cavemanCompressMarkdown(ofertaLogic, { mode: cavemanMode }).text;
+  }
   const cvContent      = readFile(PATHS.cv, 'cv.md');
   const profileContent = readFile(PATHS.profile, '_profile.md');
   const profileYml     = readFile(PATHS.profileYml, 'profile.yml');
@@ -363,6 +395,7 @@ SCORE: <global score as decimal, e.g. 3.8>
 ARCHETYPE: <detected archetype>
 LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
 ---END_SUMMARY---
+${buildCavemanOutputRule(cavemanMode)}
 `;
   return systemPromptTemplate;
 }
@@ -609,7 +642,7 @@ async function main() {
     console.error(`❌ ${err.message}`);
     process.exit(1);
   }
-  setupEnvironment(model);
+  await setupEnvironment(model);
   loadContext(evalMode);
 
   if (!existsSync(PATHS.pipeline)) {

@@ -41,3 +41,16 @@ plugins:
   # (an HTTP endpoint you name yourself; it is never picked for you).
   h1b-sponsor:
     enabled: false
+
+  # ── agent-reach (provider + search + ingest) ── zero-LLM multi-platform job search & clean JD cache
+  # Uses the local `agent-reach` CLI (LinkedIn, Boss Zhipin, Exa/Jina Web, Reddit, V2EX, GitHub).
+  # Run via `node plugins.mjs run agent-reach search "Senior AI Engineer"` or `node reach.mjs jobs "<query>" --add`.
+  agent-reach:
+    enabled: false
+    # channel: linkedin
+    # location: "Remote"
+    # limit: 10
+    # queries:
+    #   - query: "Senior AI Engineer"
+    #     channel: linkedin
+    #     location: "United States"

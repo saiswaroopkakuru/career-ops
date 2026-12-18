@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { fenceArgs } from "./cli-fencing.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
+import { buildWebSpawnEnv } from "./proxy-env.mjs";
 
 // Plain .mjs (same pattern as tracker-table.mjs/clean-chips.mjs) so
 // tests/lib/spawn-cli.test.mjs can import it directly under Node. Import it with the
@@ -73,11 +74,12 @@ export function spawnHeadlessCli(binPath, args, options, fencing) {
   // group would kill the server. Windows has no such group kill here, and
   // detached would open a console, so it stays off there.
   const detached = process.platform !== "win32";
+  const childEnv = buildWebSpawnEnv(options?.env, options?.cwd);
   // windowsHide stays in this call. The launch census reads the argument
   // text, and a variable would look like the child can inherit the console.
-  const child = spawn(launch.command, launch.args, { ...options, windowsHide: true, detached });
+  const child = spawn(launch.command, launch.args, { ...options, env: childEnv, windowsHide: true, detached });
   child.stdin?.end();
-  armCliStop(child, { ...options, windowsHide: true, detached });
+  armCliStop(child, { ...options, env: childEnv, windowsHide: true, detached });
   return child;
 }
 

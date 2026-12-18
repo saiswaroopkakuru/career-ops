@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { getCareerOpsRoot } from "../path-resolver.mjs";
+import { probeHeadroomProxy, resolveCavemanMode } from "../lib/token-optimizer.mjs";
 import { isWildcardAddress, planNextRun } from "../web/src/lib/bind-host.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -190,11 +191,26 @@ function pollReady() {
 }
 
 // Environment for the web server
+const cavemanMode = resolveCavemanMode();
+let detectedHeadroomUrl = process.env.HEADROOM_PROXY_URL || "";
+if (!detectedHeadroomUrl && !["0", "false", "off", "disabled", "no"].includes(String(process.env.CAREER_OPS_HEADROOM ?? "").trim().toLowerCase())) {
+  const candidate = `http://${process.env.HEADROOM_HOST || "127.0.0.1"}:${process.env.HEADROOM_PORT || "8787"}`;
+  if (await probeHeadroomProxy(candidate, 350)) {
+    detectedHeadroomUrl = candidate;
+    console.log(`\x1b[32m✓\x1b[0m Headroom proxy detected: ${detectedHeadroomUrl}`);
+  }
+}
+if (cavemanMode !== "off") {
+  console.log(`\x1b[32m✓\x1b[0m Caveman token mode: ${cavemanMode}`);
+}
+
 const childEnv = {
   ...process.env,
   PORT: String(port),
   HOSTNAME: bindHost,
   CAREER_OPS_ROOT: dataRoot,
+  ...(process.env.CAREER_OPS_CAVEMAN === undefined ? { CAREER_OPS_CAVEMAN: cavemanMode } : {}),
+  ...(detectedHeadroomUrl && !process.env.HEADROOM_PROXY_URL ? { HEADROOM_PROXY_URL: detectedHeadroomUrl } : {}),
 };
 
 // Spawn Next.js server directly via node executable (no shell parsing, avoiding shell escaping issues)
